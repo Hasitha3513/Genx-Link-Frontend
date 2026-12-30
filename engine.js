@@ -253,6 +253,11 @@ export function move(d, k, b, n, ref, hold = 0, block = 0) {
   });
 }
 export function journal(d, b, ref, debit, credit, amount, date = day()) {
+  check(
+    Number.isFinite(amount) &&
+      amount <= number(d, 19, "posting limits", Number.MAX_SAFE_INTEGER),
+    "Check journal posting limit",
+  );
   check(!d.closed.includes(date.slice(0, 7)), "Posting period is closed");
   check(
     debit !== credit && amount > 0,
@@ -409,11 +414,29 @@ export function checkout(
     "Verified buyer and supplier connection required",
   );
   check(!web || active(d, "B2C") || active(d, "D2C"), "Store inactive");
+  const fingerprint = JSON.stringify([
+    Object.entries(cart).sort(),
+    discount,
+    coupon,
+    redeem,
+    cash,
+    method,
+    client,
+    held,
+    slot,
+    ref,
+  ]);
   if (token && !trade) {
     const old = d.sales.find(
       (s) => s.token === token && s.channel === channel && s.branch === b,
     );
-    if (old) return old;
+    if (old) {
+      check(
+        !old.fingerprint || old.fingerprint === fingerprint,
+        "Receipt payload changed",
+      );
+      return old;
+    }
   }
   const shift = d.shifts[b];
   check(!pos || shift, "Open the register first");
@@ -497,6 +520,7 @@ export function checkout(
       ? d.orders.find((s) => s.id === slot)?.date || day(3)
       : undefined,
     token,
+    fingerprint,
     coupon: promo?.coupon,
     campaign: promo?.campaign,
     voucherValue: voucher?.values?.[1] || 0,
@@ -582,8 +606,11 @@ export function receive(d, r, n) {
     branch: r.branch,
     date: day(),
   });
-  if (r.cost)
-    journal(d, r.branch, id, "Inventory", "Payables", round(n * r.cost));
+  if (r.cost) {
+    const value = round(n * r.cost);
+    journal(d, r.branch, id, "Inventory", "GRNI", value);
+    r.accrued = round((r.accrued || 0) + value);
+  }
 }
 export function payment(d, r, amount, ref, method) {
   check(
@@ -591,7 +618,10 @@ export function payment(d, r, amount, ref, method) {
     "Amount must be within the outstanding invoice balance",
   );
   check(
-    !d.reg[20].some((x) => x.v[0] === ref),
+    ref.trim() &&
+      !d.reg[20].some(
+        (x) => String(x.v[0]).trim().toUpperCase() === ref.trim().toUpperCase(),
+      ),
     "Payment reference already used",
   );
   r.v[3] = round(r.v[3] + amount);
@@ -640,11 +670,14 @@ export function post(d, x) {
       case 1:
         d.reg[1][0].v[3] = a;
         check(c >= day(), "Use today or a future date");
-        d.reg[1][0].v[4] = day(
-          Math.max(
-            0,
-            Math.round((Date.parse(c) - Date.parse(day())) / 86400000),
-          ) + (/year|annual/i.test(g) ? 365 : 30),
+        extend(
+          d,
+          day(
+            Math.max(
+              0,
+              Math.round((Date.parse(c) - Date.parse(day())) / 86400000),
+            ) + (/year|annual/i.test(g) ? 365 : 30),
+          ),
         );
         d.profile.cycle = g;
         break;
@@ -710,7 +743,7 @@ export function post(d, x) {
       case 8: {
         const r = find(8, a);
         check(
-          +c > 0 && +c <= r.v[5] && +f <= +c,
+          !r.site && +c > 0 && +c <= r.v[5] && +f >= 0 && +f <= +c,
           "Over-receipt or invalid damage count",
         );
         r.v[4] += +c;
@@ -721,11 +754,35 @@ export function post(d, x) {
       case 9: {
         const r = find(9, a);
         check(r.grn === c, "GRN must match this PO");
-        check(!d.reg[9].some((y) => y.bill === f), "Duplicate invoice");
-        const expected = round(r.v[3] * r.cost);
+        const expected = r.accrued ?? round((r.v[3] - r.v[4]) * r.cost);
+        check(
+          expected > 0 && +g > 0 && f.trim(),
+          "No unbilled receipt or invalid invoice",
+        );
+        check(
+          !d.reg[9].some((y) =>
+            [y.bill, ...(y.bills || []).map((t) => t.id)].some(
+              (k) => k?.trim().toUpperCase() === f.trim().toUpperCase(),
+            ),
+          ),
+          "Duplicate invoice",
+        );
         r.v[5] = round(+g - expected);
         r.bill = f;
-        r.v[4] = r.v[5] === 0 ? r.v[3] : 0;
+        (r.bills ??= []).push({
+          id: f,
+          grn: c,
+          date: day(),
+          expected,
+          amount: +g,
+          variance: r.v[5],
+        });
+        if (!r.v[5]) {
+          if (r.accrued) journal(d, b, f, "GRNI", "Payables", expected);
+          r.dueBalance = round((r.dueBalance || 0) + expected);
+          r.accrued = 0;
+          r.v[4] = r.v[3];
+        }
         break;
       }
       case 10: {
@@ -749,6 +806,10 @@ export function post(d, x) {
         break;
       case 13: {
         const s = d.shifts[b];
+        check(
+          !d.offlineQueue?.some((x) => x.branch === b && !x.sale),
+          "Sync offline receipts first",
+        );
         check(s && a === s.id, "Select current shift");
         const sales = d.sales.filter(
           (r) => r.shift === a && r.stage !== "Cancelled",
@@ -829,7 +890,20 @@ export function post(d, x) {
       case 20: {
         const r = find(20, c);
         check(
-          r.v[5] !== "Matched" && +f <= r.v[2],
+          !r.allocated &&
+            a.trim() &&
+            !rows(20).some(
+              (y) =>
+                y.bankLine?.trim().toUpperCase() === a.trim().toUpperCase(),
+            ) &&
+            !d.statements?.some(
+              (s) =>
+                s.branch === b &&
+                s.lines.some((l) => l.id === a.trim().toUpperCase()),
+            ) &&
+            +f >= 0 &&
+            r.v[5] === "Pending" &&
+            +f <= r.v[2],
           "Already matched or fee too high",
         );
         r.v[3] = +f;
@@ -840,7 +914,16 @@ export function post(d, x) {
         break;
       }
       case 21: {
-        const gross = +f * 500 + Number(g);
+        check(
+          !rows(21).some(
+            (y) =>
+              y.v[1] === a &&
+              y.v[0].trim().toLowerCase() === c.trim().toLowerCase(),
+          ),
+          "Payroll already processed",
+        );
+        check(+f > 0 && +h >= 0, "Check hours and deductions");
+        const gross = round(+f * (d.payRate ?? 500) + Number(g));
         check(gross >= +h, "Deduction exceeds pay");
         put([c, a, +f, gross, +h, gross - h]);
         break;
@@ -905,8 +988,17 @@ export function post(d, x) {
       case 26: {
         const r = find(26, a),
           inv = find(12, r.v[1]);
+        const credit = f === "Credit & restock";
         check(
-          r.v[4] === "Inspect" && +g <= round(inv.v[3] - (inv.refunds || 0)),
+          +g <= number(d, 26, "refund cap", Number.MAX_SAFE_INTEGER),
+          "Refund exceeds company cap",
+        );
+        check(
+          r.v[4] === "Inspect" &&
+            +g >= 0 &&
+            (credit
+              ? +g > 0 && +g <= inv.v[4]
+              : +g <= round(inv.v[3] - (inv.refunds || 0))),
           "Refund exceeds available paid amount or already processed",
         );
         const line = inv.lines?.find((y) => y.sku === r.v[2]);
@@ -918,19 +1010,39 @@ export function post(d, x) {
             "Above net line value",
           );
         }
-        inv.refunds = round((inv.refunds || 0) + Number(g));
+        if (credit) {
+          inv.credits = round((inv.credits || 0) + Number(g));
+          inv.v[4] = round(inv.v[4] - g);
+        } else inv.refunds = round((inv.refunds || 0) + Number(g));
         r.v[5] = +g;
         r.v[4] = f;
-        if (f === "Restock" || f === "Quarantine") {
+        if (credit || f === "Restock" || f === "Quarantine") {
           check(
-            f !== "Restock" || c === "Good",
+            f === "Quarantine" || c === "Good",
             "Damaged stock must be quarantined",
           );
+          if (line?.cost)
+            journal(
+              d,
+              b,
+              ref,
+              "Inventory",
+              "Cost of sales",
+              round(line.cost * r.v[3]),
+            );
           move(d, r.v[2], b, r.v[3], ref, 0, f === "Quarantine" ? r.v[3] : 0);
         }
         if (+g) {
-          journal(d, b, "CN-" + ref, "Returns", "Bank", +g);
+          journal(
+            d,
+            b,
+            "CN-" + ref,
+            "Returns",
+            credit ? "Receivables" : "Bank",
+            +g,
+          );
           r.credit = "CN-" + ref;
+          if (credit) break;
           add(
             d,
             20,
@@ -1049,6 +1161,10 @@ export function post(d, x) {
         put([ref, a, c, +h, 0, +h], { sku: f });
         break;
       case 9:
+        check(
+          rows(10).some((y) => y.v[0] === a && y.v[5] === "Active"),
+          "Select an active local supplier",
+        );
         sku(c);
         check(
           +f > 0 && +g > 0 && +f * g <= number(d, 9, "Spend thresholds", 1e9),
@@ -1089,10 +1205,19 @@ export function post(d, x) {
         const n = round(+f * g);
         check(+f > 0 && n > 0, "Invalid price or quantity");
         move(d, c, b, -Number(f), ref);
-        put([ref, a, n, 0, n, day(14)], {
-          lines: [{ sku: c, q: +f, price: +g }],
+        put([ref, a, n, 0, n, day(number(d, 12, "payment terms", 14))], {
+          lines: [{ sku: c, q: +f, price: +g, cost: sku(c).cost }],
         });
         journal(d, b, ref, "Receivables", "Sales", n);
+        if (sku(c).cost)
+          journal(
+            d,
+            b,
+            ref,
+            "Cost of sales",
+            "Inventory",
+            round(sku(c).cost * f),
+          );
         break;
       }
       case 13:
@@ -1210,6 +1335,10 @@ export function post(d, x) {
             +f + claimed <= line.q,
           "Check invoice line and remaining quantity",
         );
+        check(
+          inv.date >= day(-number(d, 26, "Return window", 36500)),
+          "Return window closed",
+        );
         put([ref, a, c, +f, "Inspect", 0]);
         break;
       }
@@ -1295,4 +1424,19 @@ export function partnerRows(d, actor) {
         x.expiry >= day(),
     )
     .map((x) => [x.v[0], x.v[2], x.v[3], x.v[5], x.id]);
+}
+
+export function extend(d, end) {
+  const company = d.reg[1][0].v,
+    previous = company[4];
+  if (end <= previous) return;
+  for (const m of d.reg[3]) {
+    if (
+      ["Owner", "Company admin"].includes(m.v[2]) &&
+      m.v[4] === previous &&
+      m.followSubscription !== false
+    )
+      m.v[4] = end;
+  }
+  company[4] = end;
 }

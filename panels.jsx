@@ -1,3 +1,4 @@
+import { closeMonth } from "./controls.js";
 import React, { useState as state } from "react";
 import { Grid } from "./ui.jsx";
 import {
@@ -706,11 +707,7 @@ export function Panel({
                 onChange={(e) => change(e.target.value)}
               />,
               sub((d) => {
-                check(
-                  date && sum(rows.map((r) => r.v[2] - r.v[3])) === 0,
-                  "Check trial balance",
-                );
-                d.closed = [...new Set([...d.closed, date.slice(0, 7)])];
+                closeMonth(d, date.slice(0, 7));
               }, "Lock period"),
             )}
           </>

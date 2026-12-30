@@ -1,4 +1,4 @@
-import { day, log, check, uid } from "./engine.js";
+import { extend, day, log, check, uid } from "./engine.js";
 
 const validDate = (s) =>
   typeof s === "string" &&
@@ -53,20 +53,6 @@ export function monthly({ month, seats, rate, extra, days, addon }) {
       forecast: (+seats + +extra) * unit + fixed,
     },
   };
-}
-function extend(d, end) {
-  const company = d.reg[1][0].v,
-    previous = company[4];
-  if (end <= previous) return;
-  for (const m of d.reg[3]) {
-    if (
-      ["Owner", "Company admin"].includes(m.v[2]) &&
-      m.v[4] === previous &&
-      m.followSubscription !== false
-    )
-      m.v[4] = end;
-  }
-  company[4] = end;
 }
 export function applyCoverage(d) {
   // Include adjacent paid intervals. A future purchase never fills an unpaid gap.

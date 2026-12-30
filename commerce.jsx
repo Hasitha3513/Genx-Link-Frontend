@@ -1,3 +1,4 @@
+import { cancelQueued, queueSale, syncSale } from "./controls.js";
 import { suppliers, offerView, placeTrade } from "./trade.js";
 import React, { useState as state } from "react";
 import {
@@ -605,8 +606,68 @@ export function Commerce({
                 {web ? "Reserve" : "Hold cart"}
               </button>
             )}
+            {pos && !held && (
+              <button
+                disabled={!lines.length || !shift || !!coupon || !!+redeem}
+                onClick={() => {
+                  if (
+                    run((d) => {
+                      check(
+                        permission(13, "Create", total, b),
+                        "Outside sale limit",
+                      );
+                      queueSale(d, args, shift.register || shift.id);
+                    }, "Saved on this device · stock reserved")
+                  )
+                    clear();
+                }}
+              >
+                Save offline
+              </button>
+            )}
             <button onClick={clear}>Clear</button>
           </div>
+          {pos &&
+            db.offlineQueue
+              ?.filter((q) => q.branch === b && !q.sale)
+              .map((q) => (
+                <div className="row" key={q.id}>
+                  {q.id} · {money(q.total)}
+                  <button
+                    onClick={() => {
+                      let receipt;
+                      if (
+                        run((d) => {
+                          check(
+                            permission(13, "Create", q.total, b),
+                            "Outside sale limit",
+                          );
+                          receipt = syncSale(d, b, q.id);
+                        }, "Receipt posted locally")
+                      )
+                        print(receipt);
+                    }}
+                  >
+                    Sync receipt
+                  </button>
+                  {manager && permission(13, "Review", q.total, b) && (
+                    <button
+                      onClick={() => {
+                        const reason = window.prompt(
+                          "Reason for cancelling the unsent receipt",
+                        );
+                        if (reason?.trim())
+                          run(
+                            (d) => cancelQueued(d, b, q.id, root.user, reason),
+                            "Receipt cancelled and stock released",
+                          );
+                      }}
+                    >
+                      Cancel unsent
+                    </button>
+                  )}
+                </div>
+              ))}
           {holds.map((h) => (
             <div className="cartline" key={h.id}>
               <small>

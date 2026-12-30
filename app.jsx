@@ -1,3 +1,4 @@
+import { Workflows } from "./workflows/Workspace.jsx";
 import { activeCases, routeCase, changeAccess } from "./src/identity/recovery";
 import { renew, balance } from "./billing.js";
 import { Brand } from "./src/experience/Brand";
@@ -30,6 +31,7 @@ const pages = {
   ecosystem: "Connections",
   erp: "Overview",
   modules: "Modules",
+  workflows: "ERP workflows",
 };
 import { Billing } from "./billing.jsx";
 import React, { useState as state, useEffect } from "react";
@@ -234,6 +236,7 @@ function App({ settings, apply }) {
   const links = [
     ["Overview", LayoutDashboard],
     ["Modules", Layers],
+    ["ERP workflows", Layers],
     ["Point of sale", ScanBarcode, 13],
     ["Retail store", ShoppingBag, 14],
     ["Owner trade", Handshake, 15],
@@ -527,6 +530,8 @@ function App({ settings, apply }) {
             <Home {...ctx} />
           ) : page === "Modules" ? (
             <Catalog {...ctx} />
+          ) : page === "ERP workflows" ? (
+            <Workflows {...ctx} />
           ) : page === "Owner portal" ? (
             <Owner {...ctx} />
           ) : page === "Connections" ? (

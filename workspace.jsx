@@ -77,7 +77,7 @@ const presets = {
   Direction: ["Add", "Remove"],
   Consent: ["Yes", "No"],
   Outcome: ["Delivered", "Failed"],
-  Disposition: ["Restock", "Quarantine", "Warranty"],
+  Disposition: ["Restock", "Quarantine", "Warranty", "Credit & restock"],
   Condition: ["Good", "Damaged"],
   Decision: ["Accepted", "Rejected"],
   Effect: ["Allow", "Deny"],
@@ -143,7 +143,7 @@ export function Workspace(props) {
       branch,
     ),
     record = rows.find((x) => x.id === selected);
-  const reviewer = role === review && manager,
+  const reviewer = role === review && manager && props.permission(m, "Review"),
     author = role === maker && props.permission(m, "Create");
   const next = (t) => {
     pick(t);
@@ -213,6 +213,19 @@ export function Workspace(props) {
             form,
             status: stage,
             by: maker,
+            preparedBy: actor.id,
+            amount,
+            prior: draft
+              ? [
+                  ...(draft.prior || []),
+                  {
+                    revision: draft.revision,
+                    data: draft.data,
+                    actor: draft.preparedBy,
+                    reason: draft.reason,
+                  },
+                ]
+              : [],
             revision: (draft?.revision || 0) + 1,
           };
           if (stage === "Submitted") post(structuredClone(d), x);
@@ -234,6 +247,19 @@ export function Workspace(props) {
           "Independent review required",
         );
         const y = d.items.find((z) => z.id === x.id);
+        check(
+          y &&
+            y.revision === x.revision &&
+            y.status === "Submitted" &&
+            props.permission(m, "Review", y.amount || 0, y.branch),
+          "Recheck submitted revision and approval limit",
+        );
+        check(
+          !(d.managed || d.independentReview) ||
+            (y.preparedBy && y.preparedBy !== actor.id),
+          "Sign in as a different manager to review this request",
+        );
+        y.reviewedBy = actor.id;
         y.form ??= +(y.title === b.split(":")[0]);
         if (approve && m === 30 && !y.form) return decideOverride(d, y, role);
         if (approve) post(d, y);
@@ -648,7 +674,10 @@ export function Workspace(props) {
         <section>
           <h2>Review queue</h2>
           <p>
-            {maker} submits · {review} approves or returns.
+            {maker} submits · {review} approves or returns.{" "}
+            {db.managed || db.independentReview
+              ? "A different signed-in manager must decide."
+              : "Sample role simulation is on."}
           </p>
           <Grid
             tools
@@ -726,7 +755,8 @@ export function Workspace(props) {
     </>
   );
 }
-function Settings({ db, m, i, run, reviewer, role, manager }) {
+function Settings({ db, m, i, run, reviewer, role, manager, permission }) {
+  reviewer = reviewer && permission(m, "Configure");
   const config = split(catalog[i][9]),
     defaults = {
       "Discount ceiling": "5",
@@ -739,11 +769,39 @@ function Settings({ db, m, i, run, reviewer, role, manager }) {
       "access duration": "30",
       "Spend thresholds": "1000000",
       "receipt footer": "Thank you",
+      "payment terms": "14",
+      "Return window": "36500",
+      "offline allocation": "100",
+      "Default period": "30",
+      "export limits": "100000",
+      "posting limits": "Inherited",
+      "refund cap": "Inherited",
+      "approval ceiling": "Inherited",
     };
   const history = db.history.filter((x) => x.i === i);
   return (
     <section>
       <h2>Module settings</h2>
+      {m === 4 && (
+        <p>
+          {db.managed || db.independentReview
+            ? "Separate signed-in reviewers required"
+            : "Sample mode allows simulated reviewer roles."}{" "}
+          {!db.managed && !db.independentReview && (
+            <button
+              disabled={!reviewer}
+              onClick={() =>
+                run((d) => {
+                  d.independentReview = true;
+                  log(d, role, "Require separate reviewers", d.key);
+                }, "Independent reviews enabled")
+              }
+            >
+              Require separate accounts
+            </button>
+          )}
+        </p>
+      )}
       <p>
         {catalog[i][11]} can change the local configuration. Values marked “In
         use” drive this demo. Other fields record policy preferences.
@@ -758,6 +816,7 @@ function Settings({ db, m, i, run, reviewer, role, manager }) {
             for (const [k, v] of Object.entries(data))
               if (
                 defaults[k] &&
+                !(defaults[k] === "Inherited" && v === "Inherited") &&
                 !["Stock display", "receipt footer"].includes(k)
               )
                 check(
@@ -772,6 +831,18 @@ function Settings({ db, m, i, run, reviewer, role, manager }) {
                       +v > 0) &&
                     (k !== "Discount ceiling" || +v <= 100),
                   "Check " + k,
+                );
+            for (const k of [
+              "payment terms",
+              "Return window",
+              "offline allocation",
+              "Default period",
+              "export limits",
+            ])
+              if (k in data)
+                check(
+                  Number.isInteger(+data[k]) && +data[k] <= 100000,
+                  "Use whole units up to 100000",
                 );
             d.history.unshift({
               date: day(),
@@ -850,7 +921,7 @@ function Settings({ db, m, i, run, reviewer, role, manager }) {
 function Reports({ db, branch, m, i, permission, role, run }) {
   const manager = permission(m, "Export");
   const [j, pick] = state(0),
-    [from, start] = state(day(-30)),
+    [from, start] = state(day(-number(db, 27, "Default period", 30))),
     [to, end] = state(day()),
     labels = split(catalog[i][8]),
     values = report(db, m, j, branch, from, to),
@@ -912,7 +983,11 @@ function Reports({ db, branch, m, i, permission, role, run }) {
           ))}
           <Grid
             tools
-            allow={manager && role !== "Observer"}
+            allow={
+              manager &&
+              role !== "Observer" &&
+              values.length <= number(db, 27, "export limits", 100000)
+            }
             onExport={() =>
               run(
                 (d) =>

@@ -39,13 +39,13 @@ export function choices(m, r, d) {
     case 7:
       return ["Receive stock", "Quarantine", "Release blocked", "Set buffer"];
     case 8:
-      return v[5] ? ["Receive transfer"] : [];
+      return v[5] && !r.site ? ["Receive transfer"] : [];
     case 9:
       return [
         ...(v[3] < v[2] && (!r.seller || r.shipping === "Dispatched")
           ? ["Receive goods"]
           : []),
-        ...(r.grn ? ["Match invoice"] : []),
+        ...(r.grn && r.v[3] > r.v[4] ? ["Match invoice"] : []),
       ];
     case 10:
       return [

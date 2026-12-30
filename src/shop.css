@@ -1,0 +1,12 @@
+.shop .storegrid article {
+  @apply flex flex-col items-stretch justify-between transition-shadow hover:shadow-md;
+}
+.shop .storegrid article .row {
+  @apply mt-auto pt-2;
+}
+.shop .storegrid article b {
+  @apply tracking-tight;
+}
+.shop header {
+  @apply sticky top-0 z-10 shadow-sm;
+}

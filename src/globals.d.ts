@@ -1,0 +1,1 @@
+declare const catalog: string[][];

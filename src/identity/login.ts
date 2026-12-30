@@ -94,6 +94,7 @@ export async function verify(root: any, name: string, pass: string) {
     first: !!a.credential?.mustChange,
     role: a.v[2],
     id: a.id,
+    credentialVersion: a.credential?.salt,
   };
 }
 export function startSession(
@@ -104,12 +105,20 @@ export function startSession(
   const d = root.tenants.find((t: any) => t.key === session.code),
     a = d && actorFor(d, session.user);
   check(
-    eligible(d, a) && a.id === session.id,
+    eligible(d, a) &&
+      a.id === session.id &&
+      session.role === a.v[2] &&
+      session.credentialVersion === a.credential?.salt,
     "Account is no longer available",
   );
   if (a.credential?.mustChange) {
     check(password && !password.mustChange, "Change your temporary password");
     a.credential = password;
+    for (const c of d.recoveryCases ?? [])
+      if (c.member === a.id && c.state === "Issued") {
+        c.state = "Closed";
+        log(d, a.v[0], "Recovery completed", c.id);
+      }
   }
   for (const t of root.tenants) t.owner = false;
   root.current = d.key;

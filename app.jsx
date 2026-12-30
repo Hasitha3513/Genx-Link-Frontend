@@ -1,3 +1,4 @@
+import { activeCases, routeCase, changeAccess } from "./src/identity/recovery";
 import { renew, balance } from "./billing.js";
 import { Brand } from "./src/experience/Brand";
 import { BrowserRouter, useSearchParams } from "react-router-dom";
@@ -553,6 +554,15 @@ function Companies({ db, run: commitAction, go, root, change }) {
     }, message);
   const [selected, pick] = state(db.key);
   const target = root.tenants.find((t) => t.key === selected) || db;
+  const [decision, review] = state(null);
+  const pending = root.tenants.flatMap((t) =>
+    activeCases(t).map((c) => ({
+      ...c,
+      company: t.name,
+      key: t.key,
+      owner: t.reg[3].some((m) => m.id === c.member && m.v[2] === "Owner"),
+    })),
+  );
   const [filter, setFilter] = state("Companies");
   const [query, search] = state("");
   const [sector, choose] = state("");
@@ -564,7 +574,8 @@ function Companies({ db, run: commitAction, go, root, change }) {
     Suspended: (t) => t.status === "Suspended",
     Expired: (t) => t.reg[1][0].v[4] < day(),
     Overdue: (t) => t.billing?.some((i) => balance(i).overdue > 0),
-    Reconciliation: (t) => t.billing?.some((i) => i.pending),
+    Reconciliation: (t) =>
+      t.billing?.some((i) => i.pending || balance(i).credit > 0),
   };
   const pool = root.tenants.filter(
     (t) =>
@@ -620,6 +631,38 @@ function Companies({ db, run: commitAction, go, root, change }) {
           <strong>{sum(pool.map((t) => t.reg[3].length))}</strong>
         </button>
       </div>
+      <section>
+        <h2>Recovery inbox · {pending.length}</h2>
+        {pending.length === 0 ? (
+          <p>No open password requests.</p>
+        ) : (
+          <Grid
+            heads={["Company", "Case", "Requested", "State", "Action"]}
+            rows={pending.map((c) => [
+              c.company,
+              c.id,
+              c.opened.slice(0, 10),
+              c.state,
+              c.state === "Requested" ? (
+                <button
+                  onClick={() =>
+                    run(
+                      (_, r) => routeCase(r, c.key, c.id),
+                      "Review notified in this demo",
+                    )
+                  }
+                >
+                  {c.owner ? "Flag ownership review" : "Route to company"}
+                </button>
+              ) : c.owner ? (
+                "Ownership verification required"
+              ) : (
+                "Company review"
+              ),
+            ])}
+          />
+        )}
+      </section>
       <section>
         <h2 id="directory">Local workspaces</h2>
         <div className="fields">
@@ -699,12 +742,7 @@ function Companies({ db, run: commitAction, go, root, change }) {
             <button
               disabled={t.key === db.key}
               onClick={() =>
-                run((d, r) => {
-                  const x = r.tenants.find((y) => y.key === t.key);
-                  x.status = x.status === "Active" ? "Suspended" : "Active";
-                  x.reg[1][0].v[5] = x.status;
-                  log(x, "Platform", "Subscription", x.status);
-                }, "Updated")
+                review({ key: t.key, name: t.name, status: t.status })
               }
             >
               {t.status === "Active" ? "Suspend" : "Resume"}
@@ -713,6 +751,45 @@ function Companies({ db, run: commitAction, go, root, change }) {
         />
       </section>
       <section>
+        {decision && (
+          <form
+            key={decision.key}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const reason = new FormData(e.currentTarget).get("reason");
+              if (
+                run(
+                  (_, r) =>
+                    changeAccess(r, decision.key, decision.status, reason),
+                  "Company access updated",
+                )
+              ) {
+                pick(decision.key);
+                review(null);
+              }
+            }}
+          >
+            <h3>
+              {decision.status === "Active" ? "Suspend" : "Resume"}{" "}
+              {decision.name}?
+            </h3>
+            <p>Subscription dates and membership limits stay unchanged.</p>
+            <label>
+              Reason
+              <input
+                autoFocus
+                name="reason"
+                required
+                minLength={5}
+                maxLength={160}
+              />
+            </label>
+            <button>Confirm access change</button>
+            <button type="button" onClick={() => review(null)}>
+              Cancel
+            </button>
+          </form>
+        )}
         <h2 id="subscription">Manage subscription · {target.name}</h2>
         <label>
           Company
@@ -753,6 +830,20 @@ function Companies({ db, run: commitAction, go, root, change }) {
           </label>
           <button>Renew</button>
         </form>
+        {target.accessHistory?.length > 0 && (
+          <details>
+            <summary>Access history · {target.accessHistory.length}</summary>
+            <Grid
+              heads={["Time (UTC)", "Operator", "State", "Reason"]}
+              rows={target.accessHistory.map((x) => [
+                x.at,
+                x.by,
+                x.status,
+                x.reason,
+              ])}
+            />
+          </details>
+        )}
         {target.managed && (
           <button
             onClick={() => {

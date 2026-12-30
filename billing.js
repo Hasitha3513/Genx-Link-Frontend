@@ -144,9 +144,68 @@ export function balance(i) {
   return {
     open,
     paid,
+    held: (i.bankEvidence ?? []).reduce(
+      (v, x) => v + (x.applied === undefined ? x.amount : 0),
+      0,
+    ),
+    credit: (i.bankEvidence ?? []).reduce(
+      (v, x) => v + (x.applied === undefined ? 0 : x.amount - x.applied),
+      0,
+    ),
     available: i.pending ? 0 : open,
     overdue: i.due < day() ? open : 0,
   };
+}
+function referenceKey(d, reference) {
+  const ref = String(reference ?? "")
+    .trim()
+    .toUpperCase();
+  check(
+    /^[A-Z0-9_-]{1,64}$/.test(ref),
+    "Use a payment reference of 1–64 letters, digits, underscores or hyphens",
+  );
+  check(
+    !d.billing.some(
+      (x) =>
+        x.pending?.ref === ref ||
+        x.receipts?.some((r) => r.ref === ref) ||
+        x.failed?.includes(ref) ||
+        x.bankEvidence?.some((r) => r.ref === ref),
+    ),
+    "Payment reference already used",
+  );
+  return ref;
+}
+function reconcile(d, i) {
+  if (i.pending) return;
+  for (const bank of i.bankEvidence ?? []) {
+    if (bank.applied !== undefined) continue;
+    bank.applied = Math.min(balance(i).open, bank.amount);
+    if (bank.applied > 0)
+      (i.receipts ??= []).push({
+        ref: bank.ref,
+        date: bank.date,
+        amount: bank.applied,
+      });
+  }
+  if (!balance(i).open && i.state === "Issued") {
+    i.state = "Paid";
+    i.closed = day();
+    applyCoverage(d);
+  }
+}
+// Bank evidence represents cash already received, never a new collection attempt.
+export function recordBank(d, id, reference, amount) {
+  const i = d.billing?.find((x) => x.id === id);
+  check(
+    i && ["Issued", "Paid"].includes(i.state),
+    "Select an issued or paid invoice",
+  );
+  const ref = referenceKey(d, reference);
+  const cents = minor(amount);
+  (i.bankEvidence ??= []).push({ ref, amount: cents, date: day() });
+  reconcile(d, i);
+  log(d, "Platform", "Verified bank evidence", id + " " + ref);
 }
 export function payment(d, id, action, reference, amount) {
   const i = d.billing?.find((x) => x.id === id);
@@ -174,22 +233,7 @@ export function payment(d, id, action, reference, amount) {
         action === "Receive" || action === "Unknown",
         "Invalid payment action",
       );
-      const ref = String(reference ?? "")
-        .trim()
-        .toUpperCase();
-      check(
-        /^[A-Z0-9_-]{1,64}$/.test(ref),
-        "Use a payment reference of 1–64 letters, digits, underscores or hyphens",
-      );
-      check(
-        !d.billing.some(
-          (x) =>
-            x.pending?.ref === ref ||
-            x.receipts?.some((r) => r.ref === ref) ||
-            x.failed?.includes(ref),
-        ),
-        "Payment reference already used",
-      );
+      const ref = referenceKey(d, reference);
       receipt = { ref, amount: minor(amount), date: day() };
       check(receipt.amount <= open, "Amount exceeds the open balance");
     }
@@ -197,12 +241,8 @@ export function payment(d, id, action, reference, amount) {
     else if (action === "Fail") (i.failed ??= []).push(receipt.ref);
     else {
       (i.receipts ??= []).push({ ...receipt, date: day() });
-      if (!balance(i).open) {
-        i.state = "Paid";
-        i.closed = day();
-        applyCoverage(d);
-      }
     }
+    reconcile(d, i);
     reference = receipt.ref;
   }
   log(d, "Platform", "Subscription " + action, id + " " + (reference || ""));

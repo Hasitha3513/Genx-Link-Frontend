@@ -9,7 +9,7 @@ Open `/?portal=companies` in the built demo. The seeded platform accounts can fi
 | 03, 12, 41, 45 | Company greeting by suffix, directory filters, active sample operator check on each mutation | A greeting identifies a company only. The demo does not verify a real staff identity |
 | 18, 22, 42 | Calendar month, full seats, additional seat days, recurring extras, next month forecast, frozen terms, zero statement | Manual seat inputs with one addition cohort and one LKR rate per company. Round that line once to the nearest cent, half up |
 | 20, 42 | Adjacent paid coverage extends the subscription. Gaps wait until covered or the service starts and data reloads | Only managers with a matching previous expiry follow an extension. An explicit false followSubscription flag opts out. Holds and independent end dates remain unchanged |
-| 47, 52 | Partial receipts, invoice timeout, reference deduplication, outstanding and available balances | Single pending attempt per invoice. Resolve with simulated success or failure. Reject new receipts during uncertainty and reject overpayments |
+| 47, 52 | Partial receipts, invoice timeout, reference deduplication, outstanding and available balances | Single pending attempt per invoice. Resolve with simulated success or failure. Block new debits during uncertainty. Hold independently verified bank deposits for reconciliation and retain excess for review |
 | 53 | Run npm ci, npm run typecheck, npm test, npm run build and npm run test:ui | The UI suite reads the generated dist files |
 
 ## Reproduce the payment scenario

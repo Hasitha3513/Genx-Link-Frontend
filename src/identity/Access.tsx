@@ -1,3 +1,4 @@
+import { activeCases, canReset, requestRecovery, reviewCase } from "./recovery";
 import { Brand } from "../experience/Brand";
 import React, { useState } from "react";
 import {
@@ -133,6 +134,21 @@ export function Login({ root, run, go, change, requestedPage }: any) {
           {first ? "Change password and enter" : "Open ERP"}
         </button>
       </form>
+      {!first && (
+        <button
+          type="button"
+          disabled={busy || !name.trim()}
+          onClick={() => {
+            fail("");
+            run(
+              (_: any, r: any) => requestRecovery(r, name),
+              "If the account exists, its support team can review the request. This demo sends no email.",
+            );
+          }}
+        >
+          Forgot password?
+        </button>
+      )}
       {first ? (
         <button
           onClick={() => {
@@ -174,12 +190,62 @@ export function Security({ db, run, actor }: any) {
   const [error, fail] = useState(""),
     [selected, select] = useState(""),
     [user, pick] = useState("");
+  const cases = activeCases(db);
   const staff = db.reg[3].filter((x: any) => !managerRole(x)),
     rules: Rule[] = db.accessRules || [];
   const target = staff.find((a: any) => a.v[0] === user) || staff[0];
   return (
     <>
       <section>
+        <h2>Account recovery · {cases.length}</h2>
+        <p>
+          Verify identity independently before assigning a temporary password.
+          Share it privately. Owner recovery requires separate ownership
+          verification.
+        </p>
+        {cases.length > 0 && (
+          <Grid
+            heads={["Case", "Member", "State", "Review"]}
+            rows={cases.map((c) => {
+              const m = db.reg[3].find((m: any) => m.id === c.member);
+              return [
+                c.id,
+                m?.v[0] ?? "Unavailable",
+                c.state,
+                c.state === "Issued" ? (
+                  "Awaiting password change"
+                ) : canReset(db, actor, m) ? (
+                  <div className="row">
+                    <button
+                      onClick={() => {
+                        select(m.v[0]);
+                        document
+                          .getElementById("reset-form")
+                          ?.scrollIntoView?.();
+                      }}
+                    >
+                      Review reset
+                    </button>
+                    <button
+                      onClick={() =>
+                        run(
+                          (d: any, r: any) => reviewCase(d, r.user, c.id),
+                          "Request declined",
+                        )
+                      }
+                    >
+                      Decline
+                    </button>
+                  </div>
+                ) : m?.v[2] === "Owner" ? (
+                  "Ownership review"
+                ) : (
+                  "Owner only"
+                ),
+              ];
+            })}
+          />
+        )}
         <h2>Member access</h2>
         <p>
           {db.reg[3].length} accounts · {db.limits?.seats || "Demo"} seats. Use
@@ -203,6 +269,7 @@ export function Security({ db, run, actor }: any) {
           ])}
         />
         <form
+          id="reset-form"
           key={selected}
           onSubmit={async (e) => {
             e.preventDefault();
@@ -212,15 +279,16 @@ export function Security({ db, run, actor }: any) {
             try {
               const hash = await credential(f.password);
               if (
-                run((d: any) => {
+                run((d: any, r: any) => {
                   if (selected) {
                     const a = d.reg[3].find((a: any) => a.v[0] === selected);
                     check(
-                      a &&
-                        a.v[2] !== "Owner" &&
-                        (a.v[2] !== "Company admin" || actor.v[2] === "Owner"),
+                      canReset(d, actorFor(d, r.user), a),
                       "Protected account",
                     );
+                    const c = activeCases(d).find((c) => c.member === a.id);
+                    if (c && c.state !== "Issued")
+                      return reviewCase(d, r.user, c.id, hash);
                     a.credential = hash;
                     log(d, actor.v[0], "Password reset", selected);
                     return;
@@ -330,6 +398,12 @@ export function Security({ db, run, actor }: any) {
               />
             </label>
           </div>
+          {selected && (
+            <label>
+              <input type="checkbox" required /> I verified this member’s
+              identity
+            </label>
+          )}
           {error && <p role="alert">{error}</p>}
           <div className="row">
             <button className="gold">

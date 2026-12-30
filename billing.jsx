@@ -2,7 +2,14 @@ import { Brand } from "./src/experience/Brand";
 import React, { useState } from "react";
 import { day, money } from "./engine.js";
 import { Grid } from "./ui.jsx";
-import { issue, settle, balance, payment, monthly } from "./billing.js";
+import {
+  issue,
+  settle,
+  balance,
+  payment,
+  monthly,
+  recordBank,
+} from "./billing.js";
 export function Billing({ db, run }) {
   const [selected, set] = useState(""),
     docs = db.billing || [],
@@ -35,7 +42,9 @@ export function Billing({ db, run }) {
           ["Outstanding", "open"],
           ["Overdue", "overdue"],
           ["Available to collect", "available"],
-          ["Received", "paid"],
+          ["Applied", "paid"],
+          ["Held deposits", "held"],
+          ["Excess for review", "credit"],
         ].map(([label, k]) => (
           <section key={k}>
             <small>{label}</small>
@@ -162,13 +171,15 @@ export function Billing({ db, run }) {
             x.start + " – " + x.end,
             money(x.amount),
             money(balance(x).open / 100),
-            x.pending
-              ? "Reconciliation"
-              : balance(x).overdue
-                ? "Overdue"
-                : x.state === "Issued" && balance(x).paid
-                  ? "Partial"
-                  : x.state,
+            balance(x).credit
+              ? "Credit review"
+              : x.pending
+                ? "Reconciliation"
+                : balance(x).overdue
+                  ? "Overdue"
+                  : x.state === "Issued" && balance(x).paid
+                    ? "Partial"
+                    : x.state,
             <button onClick={() => set(x.id)}>View invoice</button>,
           ])}
         />
@@ -213,6 +224,74 @@ export function Billing({ db, run }) {
                 money(r.amount / 100),
               ])}
             />
+          )}
+          {doc.bankEvidence?.length > 0 && (
+            <>
+              <h3>Bank reconciliation</h3>
+              <Grid
+                heads={["Reference", "Deposit", "Applied", "Excess"]}
+                rows={doc.bankEvidence.map((b) => [
+                  b.ref,
+                  money(b.amount / 100),
+                  b.applied === undefined ? "Held" : money(b.applied / 100),
+                  b.applied === undefined
+                    ? "Pending"
+                    : money((b.amount - b.applied) / 100),
+                ])}
+              />
+              {!!balance(doc).credit && (
+                <p role="status">
+                  Review {money(balance(doc).credit / 100)} of excess funds. No
+                  refund has been issued.
+                </p>
+              )}
+            </>
+          )}
+          {["Issued", "Paid"].includes(doc.state) && (
+            <details key={doc.id}>
+              <summary>Record verified bank deposit</summary>
+              <p>
+                For cash already received. A pending debit keeps the deposit on
+                hold. This demo does not charge or refund the customer.
+              </p>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const f = new FormData(e.currentTarget);
+                  if (
+                    run(
+                      (d) =>
+                        recordBank(
+                          d,
+                          doc.id,
+                          f.get("bankRef"),
+                          f.get("bankAmount"),
+                        ),
+                      "Deposit recorded",
+                    )
+                  )
+                    e.currentTarget.reset();
+                }}
+              >
+                <div className="fields">
+                  <label>
+                    Bank reference
+                    <input name="bankRef" required maxLength={64} />
+                  </label>
+                  <label>
+                    Deposit · LKR
+                    <input
+                      name="bankAmount"
+                      type="number"
+                      required
+                      min="0.01"
+                      step="0.01"
+                    />
+                  </label>
+                </div>
+                <button>Save deposit</button>
+              </form>
+            </details>
           )}
           {doc.state === "Issued" && (
             <section key={doc.id + balance(doc).open}>

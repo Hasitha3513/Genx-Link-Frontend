@@ -1,3 +1,4 @@
+import { renew, balance } from "./billing.js";
 import { Brand } from "./src/experience/Brand";
 import { BrowserRouter, useSearchParams } from "react-router-dom";
 import { QueryClientProvider, QueryClient } from "@tanstack/react-query";
@@ -541,9 +542,39 @@ function App({ settings, apply }) {
     </div>
   );
 }
-function Companies({ db, run, go, root, change }) {
+function Companies({ db, run: commitAction, go, root, change }) {
+  const run = (fn, message) =>
+    commitAction((d, r) => {
+      check(
+        r.current === d.key && platform(d, actorFor(d, r.user)),
+        "Platform access expired",
+      );
+      return fn(d, r);
+    }, message);
   const [selected, pick] = state(db.key);
   const target = root.tenants.find((t) => t.key === selected) || db;
+  const [filter, setFilter] = state("Companies");
+  const [query, search] = state("");
+  const [sector, choose] = state("");
+  const groups = {
+    Companies: () => true,
+    Active: (t) => t.status === "Active" && t.reg[1][0].v[4] >= day(),
+    "Renew within 30 days": (t) =>
+      t.reg[1][0].v[4] >= day() && t.reg[1][0].v[4] <= day(30),
+    Suspended: (t) => t.status === "Suspended",
+    Expired: (t) => t.reg[1][0].v[4] < day(),
+    Overdue: (t) => t.billing?.some((i) => balance(i).overdue > 0),
+    Reconciliation: (t) => t.billing?.some((i) => i.pending),
+  };
+  const pool = root.tenants.filter(
+    (t) =>
+      (!sector || t.sector === sector) &&
+      [t.name, t.key, t.reg[1][0].v[3]]
+        .join(" ")
+        .toLowerCase()
+        .includes(query.trim().toLowerCase()),
+  );
+  const listed = pool.filter(groups[filter]);
   const scoped = (fn, message) =>
     run(
       (d, r) =>
@@ -570,51 +601,88 @@ function Companies({ db, run, go, root, change }) {
         </button>
       </div>
       <div className="kpis">
-        {[
-          ["Companies", root.tenants.length],
-          [
-            "Active",
-            root.tenants.filter(
-              (x) => x.status === "Active" && x.reg[1][0].v[4] >= day(),
-            ).length,
-          ],
-          [
-            "Renew within 30 days",
-            root.tenants.filter(
-              (x) => x.reg[1][0].v[4] >= day() && x.reg[1][0].v[4] <= day(30),
-            ).length,
-          ],
-          ["Members", sum(root.tenants.map((x) => x.reg[3].length))],
-        ].map(([label, val]) => (
+        {Object.entries(groups).map(([label, predicate]) => (
           <button
+            aria-pressed={filter === label}
+            className={filter === label ? "gold" : ""}
             key={label}
-            onClick={() =>
-              document.getElementById("directory")?.scrollIntoView()
-            }
+            onClick={() => {
+              setFilter(label);
+              document.getElementById("directory")?.scrollIntoView();
+            }}
           >
             <span>{label}</span>
-            <strong>{val}</strong>
+            <strong>{pool.filter(predicate).length}</strong>
           </button>
         ))}
+        <button onClick={() => setFilter("Companies")}>
+          <span>Members</span>
+          <strong>{sum(pool.map((t) => t.reg[3].length))}</strong>
+        </button>
       </div>
       <section>
         <h2 id="directory">Local workspaces</h2>
+        <div className="fields">
+          <label>
+            Company, code or plan
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </label>
+          <label>
+            Business ecosystem
+            <select value={sector} onChange={(e) => choose(e.target.value)}>
+              <option value="">All sectors</option>
+              {[
+                ...new Set(root.tenants.map((t) => t.sector).filter(Boolean)),
+              ].map((x) => (
+                <option key={x}>{x}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <div className="row spread">
+          <strong>
+            {filter} · {listed.length} results
+          </strong>
+          <button
+            onClick={() => {
+              setFilter("Companies");
+              search("");
+              choose("");
+            }}
+          >
+            Clear filters
+          </button>
+        </div>
         <Grid
+          key={filter + sector + query}
           heads={[
             "Business",
             "Code",
             "Plan",
             "Access",
+            "Expiry",
             "Session",
             "Subscription",
           ]}
-          rows={root.tenants.map((t) => [
-            t.name,
+          rows={listed.map((t) => [
+            <button
+              onClick={() => {
+                pick(t.key);
+                document.getElementById("subscription")?.scrollIntoView();
+              }}
+            >
+              {t.name}
+            </button>,
             t.key,
             t.reg[1][0].v[3],
             t.status === "Active" && t.reg[1][0].v[4] < day()
               ? "Expired"
               : t.status,
+            t.reg[1][0].v[4],
             <button
               disabled={
                 t.status !== "Active" || t.reg[1][0].v[4] < day() || t.managed
@@ -645,7 +713,7 @@ function Companies({ db, run, go, root, change }) {
         />
       </section>
       <section>
-        <h2>Manage subscription</h2>
+        <h2 id="subscription">Manage subscription · {target.name}</h2>
         <label>
           Company
           <select value={target.key} onChange={(e) => pick(e.target.value)}>
@@ -662,16 +730,12 @@ function Companies({ db, run, go, root, change }) {
         </p>
         <form
           className="row"
-          key={target.key}
+          key={target.key + target.reg[1][0].v[4]}
           onSubmit={(e) => {
             e.preventDefault();
             const f = Object.fromEntries(new FormData(e.currentTarget));
             scoped((d) => {
-              check(f.expiry >= day(), "Choose today or later");
-              d.reg[1][0].v[4] = f.expiry;
-              for (const member of d.reg[3].filter(managerRole))
-                member.v[4] = f.expiry;
-              log(d, "Platform", "Subscription renewed", d.key);
+              renew(d, f.expiry);
             }, "Renewal recorded");
           }}
         >
@@ -680,7 +744,9 @@ function Companies({ db, run, go, root, change }) {
             <input
               name="expiry"
               type="date"
-              min={day()}
+              min={
+                target.reg[1][0].v[4] > day() ? target.reg[1][0].v[4] : day()
+              }
               required
               defaultValue={target.reg[1][0].v[4]}
             />

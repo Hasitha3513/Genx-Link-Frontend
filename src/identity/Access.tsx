@@ -2,6 +2,7 @@ import { Brand } from "../experience/Brand";
 import React, { useState } from "react";
 import {
   actorFor,
+  parseLogin,
   credential,
   verify,
   startSession,
@@ -17,6 +18,14 @@ export function Login({ root, run, go, change, requestedPage }: any) {
     [first, ask] = useState(false),
     [error, fail] = useState(""),
     [busy, wait] = useState(false);
+  let greeting = "";
+  try {
+    const { code } = parseLogin(name);
+    const company = root.tenants.find((t: any) => t.key === code);
+    if (company) greeting = "Welcome to " + company.name;
+  } catch {
+    // Partial usernames are normal while typing.
+  }
   return (
     <section>
       <Brand size="large" />
@@ -85,6 +94,7 @@ export function Login({ root, run, go, change, requestedPage }: any) {
             onChange={(e) => set(e.target.value)}
           />
         </label>
+        <strong role="status">{greeting}</strong>
         {first ? (
           <>
             <label>

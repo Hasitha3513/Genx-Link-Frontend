@@ -1,3 +1,4 @@
+import { applyCoverage } from "./billing.js";
 import { actorFor, managerRole, permits } from "./src/identity/login.ts";
 import { sampleSupplier, syncTrade } from "./trade.js";
 import {
@@ -48,6 +49,7 @@ export function read() {
   const raw = localStorage.getItem(store);
   if (raw) {
     const root = JSON.parse(raw);
+    root.tenants.forEach(applyCoverage);
     if (!root.tenants.some((t) => t.key === "HILL" || t.name === "Hill Tea"))
       root.tenants.push(sampleSupplier());
     return withDemoPortals(root);

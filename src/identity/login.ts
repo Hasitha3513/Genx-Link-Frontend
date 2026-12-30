@@ -17,7 +17,11 @@ export const actorFor = (d: any, user: string): Member | undefined =>
 export const managerRole = (a?: Member) =>
   ["Company admin", "Owner"].includes(a?.v[2]);
 export const platform = (db: any, a?: Member) =>
-  db.key === "LR" && managerRole(a);
+  db.key === "LR" &&
+  !db.managed &&
+  eligible(db, a) &&
+  managerRole(a) &&
+  ["admin.lr", "owner.lr"].includes(String(a?.v[0]).toLowerCase());
 export function eligible(d: any, a?: Member) {
   return (
     !!d &&
